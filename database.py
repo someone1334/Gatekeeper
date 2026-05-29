@@ -65,6 +65,14 @@ async def countUserDetections(authorID):
         return 0
 
 
+async def countTotalDetections():
+    try:
+        return await flaggedCollection.count_documents({})
+    except PyMongoError:
+        logger.exception("Failed to count total detections")
+        return 0
+
+
 async def countUserDetectionsInGuild(authorID, guildID):
     try:
         return await flaggedCollection.count_documents(

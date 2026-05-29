@@ -6,10 +6,12 @@ import os
 import discord
 import pytesseract
 from discord import app_commands
+from discord.ext import tasks
 from dotenv import load_dotenv
 from PIL import Image
 
 from database import (
+    countTotalDetections,
     countUserDetections,
     countUserDetectionsInGuild,
     getDetectionChannel,
@@ -170,6 +172,24 @@ def matchBannedTerm(imageBytes):
     return None
 
 
+@tasks.loop(minutes=1)
+async def updateDetectionStatus():
+    totalDetections = await countTotalDetections()
+    activity = discord.Activity(
+        type=discord.ActivityType.watching,
+        name=f"{totalDetections} detections",
+    )
+    try:
+        await client.change_presence(activity=activity)
+    except discord.HTTPException:
+        logger.exception("Failed to update bot presence")
+
+
+@updateDetectionStatus.before_loop
+async def beforeUpdateDetectionStatus():
+    await client.wait_until_ready()
+
+
 @client.event
 async def on_ready():
     logger.info("Logged in as %s (id: %s)", client.user, client.user.id)
@@ -179,6 +199,8 @@ async def on_ready():
         logger.info("Synced %d application command(s)", len(synced))
     except discord.HTTPException:
         logger.exception("Failed to sync application commands")
+    if not updateDetectionStatus.is_running():
+        updateDetectionStatus.start()
 
 
 @client.event
