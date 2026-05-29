@@ -1,0 +1,5 @@
+discord.py
+Pillow
+pytesseract
+python-dotenv
+pymongo
