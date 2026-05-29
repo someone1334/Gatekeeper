@@ -1,4 +1,22 @@
+# Secrets / environment
 .env
-venv/
+
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
+*.egg-info/
+.Python
+
+# Virtual environments
+venv/
+.venv/
+
+# Test / tooling caches
+.pytest_cache/
+
+# macOS
+.DS_Store
+
+# IDEs
+.idea/
+.vscode/
