@@ -1,16 +1,20 @@
-[
-  "mr beast",
-  "mrbeast",
-  "withdraw",
-  "crypto",
-  "beat",
-  "wallet",
-  "address",
-  "bank",
-  "bonus",
-  "promo",
-  "deposit",
-  "cenat",
-  "casino",
-  "podamax"
-]
+{
+  "strong": [
+    "mr beast",
+    "cenat",
+    "podamax"
+  ],
+  "weak": [
+    "withdraw",
+    "crypto",
+    "beat",
+    "wallet",
+    "address",
+    "bank",
+    "bonus",
+    "promo",
+    "deposit",
+    "casino"
+  ],
+  "weakThreshold": 3
+}

@@ -20,3 +20,6 @@ venv/
 # IDEs
 .idea/
 .vscode/
+
+# Local SQLite database
+data/

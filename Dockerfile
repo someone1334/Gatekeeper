@@ -12,6 +12,11 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY main.py database.py bannedterms.json ./
+COPY main.py database.py matcher.py bannedterms.json ./
+
+RUN useradd --system gatekeeper \
+    && mkdir data \
+    && chown gatekeeper data
+USER gatekeeper
 
 CMD ["python", "main.py"]
