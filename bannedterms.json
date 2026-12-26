@@ -2,7 +2,10 @@
   "strong": [
     "mr beast",
     "cenat",
-    "podamax"
+    "podamax",
+    "free nitro",
+    "rakeback",
+    "withdrawal success"
   ],
   "weak": [
     "withdraw",
@@ -14,7 +17,25 @@
     "bonus",
     "promo",
     "deposit",
-    "casino"
+    "casino",
+    "giveaway",
+    "claim",
+    "reward",
+    "pay out",
+    "cash out",
+    "balance",
+    "jackpot",
+    "gambl",
+    "betting",
+    "free spins",
+    "slots",
+    "usdt",
+    "bitcoin",
+    "btc",
+    "ethereum",
+    "airdrop",
+    "seed phrase",
+    "elon musk"
   ],
-  "weakThreshold": 3
+  "weakThreshold": 4
 }

@@ -13,15 +13,25 @@ class MatcherTests(unittest.TestCase):
         for text in ("MrBeast", "MR BEAST", "mrbeast6000.com", "m r b e a s t"):
             self.assertEqual(matcher.findTerms(text), ["mr beast"], text)
 
+    def testStrongPhrasesMatchAlone(self):
+        for text, term in (
+            ("Get FREE NITRO now", "free nitro"),
+            ("10% rakeback", "rakeback"),
+            ("Withdrawal successful!", "withdrawal success"),
+        ):
+            self.assertIn(term, matcher.findTerms(text))
+
     def testScamPageMatches(self):
         found = matcher.findTerms("Claim your BONUS, then withdraw to your wallet")
-        self.assertCountEqual(found, ["bonus", "withdraw", "wallet"])
+        self.assertCountEqual(found, ["claim", "bonus", "withdraw", "wallet"])
 
     def testOrdinaryTextIsIgnored(self):
         for text in (
             "an upbeat song",
             "What is your address?",
             "bank address",
+            "Bank app: balance 20, last deposit 5",
+            "Ethernet window, better solution",
             "since nat 20",
             "to be at the bank",
             "",
