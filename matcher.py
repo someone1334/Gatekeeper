@@ -1,9 +1,9 @@
 import json
 import re
+from dataclasses import dataclass
 
 
 def buildPattern(term, wordStartOnly):
-    """Match a term with flexible spacing, or fully letter-spaced ("c a s i n o")."""
     words = term.split()
     joined = r"\s*".join(re.escape(word) for word in words)
     if wordStartOnly:
@@ -12,14 +12,18 @@ def buildPattern(term, wordStartOnly):
     return re.compile(rf"{joined}|(?<!\w){spaced}(?!\w)")
 
 
+@dataclass(frozen=True)
+class MatchResult:
+    strong: list[str]
+    weak: list[str]
+    flagged: bool
+
+    @property
+    def terms(self):
+        return self.strong + self.weak
+
+
 class TermMatcher:
-    """Decides whether OCR text looks like a scam.
-
-    One strong term is enough, anywhere in the text. Weak terms are ordinary
-    words, so they only match at the start of a word, and `weakThreshold`
-    different ones have to appear together.
-    """
-
     def __init__(self, strong, weak, weakThreshold):
         if type(weakThreshold) is not int or weakThreshold < 1:
             raise ValueError("weakThreshold must be a whole number of 1 or more")
@@ -53,11 +57,9 @@ class TermMatcher:
     def __len__(self):
         return len(self.strong) + len(self.weak)
 
-    def findTerms(self, text):
-        """Return the terms that got the text flagged, or [] if it is fine."""
+    def check(self, text):
         text = text.lower()
         strong = [term for term, pattern in self.strong.items() if pattern.search(text)]
         weak = [term for term, pattern in self.weak.items() if pattern.search(text)]
-        if strong or len(weak) >= self.weakThreshold:
-            return strong + weak
-        return []
+        flagged = bool(strong) or len(weak) >= self.weakThreshold
+        return MatchResult(strong, weak, flagged)

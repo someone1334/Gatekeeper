@@ -1,6 +1,5 @@
 import asyncio
 import os
-import tempfile
 import unittest
 import uuid
 from types import SimpleNamespace
@@ -33,10 +32,9 @@ class StoreTests:
 
     async def testCounts(self):
         self.assertEqual(await database.countTotalDetections(), 0)
-        results = await asyncio.gather(
+        await asyncio.gather(
             self.save(), self.save(), self.save(guildID=20), self.save(authorID=2)
         )
-        self.assertTrue(all(results))
         self.assertEqual(await database.countTotalDetections(), 4)
         self.assertEqual(await database.countUserDetections(1), 3)
         self.assertEqual(await database.countUserDetections(1, 10), 2)
@@ -51,21 +49,17 @@ class StoreTests:
         self.assertEqual((config["action"], config["actionThreshold"]), ("ban", 3))
 
 
-class SqliteTests(StoreTests, unittest.IsolatedAsyncioTestCase):
+class MemoryTests(StoreTests, unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        path = os.path.join(directory.name, "new", "test.db")
-        self.environment = {"MONGODB_URI": "", "DATABASE_PATH": path}
-        with mock.patch.dict(os.environ, self.environment):
+        with mock.patch.dict(os.environ, {"MONGODB_URI": ""}):
             await database.initDatabase()
 
-    async def testDataSurvivesRestart(self):
+    async def testNothingIsKeptAfterRestart(self):
         await self.save()
         await database.closeDatabase()
-        with mock.patch.dict(os.environ, self.environment):
+        with mock.patch.dict(os.environ, {"MONGODB_URI": ""}):
             await database.initDatabase()
-        self.assertEqual(await database.countTotalDetections(), 1)
+        self.assertEqual(await database.countTotalDetections(), 0)
 
 
 @unittest.skipUnless(os.environ.get("TEST_MONGODB_URI"), "TEST_MONGODB_URI is not set")

@@ -9,5 +9,4 @@ Dockerfile
 .dockerignore
 docker-compose.yml
 .venv/
-data/
 tests/

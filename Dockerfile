@@ -14,9 +14,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY main.py database.py matcher.py bannedterms.json ./
 
-RUN useradd --system gatekeeper \
-    && mkdir data \
-    && chown gatekeeper data
+RUN useradd --system gatekeeper
 USER gatekeeper
 
 CMD ["python", "main.py"]

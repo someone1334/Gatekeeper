@@ -1,7 +1,6 @@
 import io
 import os
 import shutil
-import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -46,13 +45,7 @@ def httpError(kind, status):
 
 class HandlerTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        environment = {
-            "MONGODB_URI": "",
-            "DATABASE_PATH": os.path.join(directory.name, "test.db"),
-        }
-        with mock.patch.dict(os.environ, environment):
+        with mock.patch.dict(os.environ, {"MONGODB_URI": ""}):
             await database.initDatabase()
         self.addAsyncCleanup(database.closeDatabase)
         patcher = mock.patch.object(main, "extractText", return_value="mrbeast")
@@ -128,6 +121,41 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
         message.channel.send.assert_not_awaited()
 
 
+class TestCommandTests(unittest.IsolatedAsyncioTestCase):
+    async def runCommand(self, attachment, text=""):
+        interaction = MagicMock()
+        interaction.response.defer = AsyncMock()
+        interaction.followup.send = AsyncMock()
+        with mock.patch.object(main, "extractText", return_value=text):
+            await main.testdetection.callback(interaction, attachment)
+        interaction.followup.send.assert_awaited_once()
+        self.assertTrue(interaction.followup.send.await_args.kwargs["ephemeral"])
+        return interaction.followup.send.await_args.args[0]
+
+    async def testFlaggedImage(self):
+        reply = await self.runCommand(fakeAttachment(), "MrBeast casino")
+        self.assertIn("**would be flagged**", reply)
+        self.assertIn("mr beast", reply)
+
+    async def testNearMissShowsWeakTerms(self):
+        reply = await self.runCommand(fakeAttachment(), "bank address")
+        self.assertIn("**would not be flagged**", reply)
+        self.assertIn("2 of 4 needed", reply)
+
+    async def testLongTextFitsInOneMessage(self):
+        everyTerm = " ".join([*main.termMatcher.strong, *main.termMatcher.weak])
+        reply = await self.runCommand(fakeAttachment(), everyTerm + "```" * 2000)
+        self.assertLessEqual(len(reply), 2000)
+        self.assertEqual(reply.count("```"), 2)
+
+    async def testUnusableFilesAreExplained(self):
+        self.assertIn(
+            "attach an image", await self.runCommand(fakeAttachment("video/mp4"))
+        )
+        tooLarge = fakeAttachment(size=main.maxAttachmentBytes + 1)
+        self.assertIn("could not be scanned", await self.runCommand(tooLarge))
+
+
 class ExtractTextTests(unittest.TestCase):
     def png(self, image):
         buffer = io.BytesIO()
@@ -140,7 +168,7 @@ class ExtractTextTests(unittest.TestCase):
         font = ImageFont.load_default(size=48)
         ImageDraw.Draw(image).text((20, 40), "MrBeast casino bonus", "black", font)
         text = main.extractText(self.png(image))
-        self.assertIn("mr beast", main.termMatcher.findTerms(text))
+        self.assertIn("mr beast", main.termMatcher.check(text).strong)
 
     def testHugeImagesAreRefused(self):
         image = Image.new("1", (10_000, 5_001))

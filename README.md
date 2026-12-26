@@ -15,12 +15,13 @@ Messages from bots and webhooks are ignored. Images over 25 MB or 50 megapixels 
 
 ## Commands
 
-Both need the Administrator permission.
+All of them need the Administrator permission.
 
 | Command | Description |
 |---|---|
 | `/setdetectionchannel channel` | Where notices are posted. Until it's set, they go to the channel the image was in. |
 | `/setaction action threshold` | Delete only, kick or ban once a user has `threshold` detections in this server. Until it's set, messages are only deleted. |
+| `/testdetection image` | Shows whether an image would be flagged, which terms matched and the text found. Only you see the reply, and nothing is deleted or saved. |
 
 OCR and word lists make mistakes. Start with delete only, and use a threshold above 1 for kicks and bans.
 
@@ -42,22 +43,19 @@ cp .env.example .env   # set DISCORD_BOT_TOKEN
 | Variable | Required | Description |
 |---|---|---|
 | `DISCORD_BOT_TOKEN` | yes | Your bot's token |
-| `MONGODB_URI` | no | Store data in MongoDB instead of SQLite |
+| `MONGODB_URI` | no | Store detections and settings in MongoDB |
 | `MONGODB_DB` | no | MongoDB database name. Default: `gatekeeper` |
-| `DATABASE_PATH` | no | SQLite file. Default: `data/gatekeeper.db` |
 
-You don't need a database server: without `MONGODB_URI`, everything is stored in a local SQLite file. Switching between the two doesn't move existing data.
+Without `MONGODB_URI`, no database is used. Detection counts and server settings are kept in memory, so they reset when the bot restarts and you need to run `/setdetectionchannel` and `/setaction` again.
 
 ### 3. Run it
 
-With Docker (the volume keeps the SQLite file when the container is replaced):
+With Docker:
 
 ```bash
 docker build -t gatekeeper .
-docker run -d --name gatekeeper --env-file .env -v gatekeeper-data:/app/data gatekeeper
+docker run -d --name gatekeeper --env-file .env gatekeeper
 ```
-
-The container runs as a non-root user, so if you mount your own folder, that user needs write access to it.
 
 Without Docker, you need Python 3.12+ and [Tesseract](https://tesseract-ocr.github.io/tessdoc/Installation.html) on your `PATH`:
 
@@ -70,7 +68,7 @@ python main.py
 
 ## Banned terms
 
-Edit `bannedterms.json` and restart the bot (rebuild the image if you use Docker).
+Edit `bannedterms.json` and restart the bot (rebuild the image if you use Docker). Use `/testdetection` to check the result.
 
 - `strong`: one match is enough, even inside a longer word. Use it for names that rarely come up in your server.
 - `weak`: ordinary words that scams use. They match at the start of a word, so `beat` matches "beats" but not "upbeat".
@@ -80,9 +78,11 @@ Matching ignores case, and spaces are optional: `mr beast` also matches "MrBeast
 
 ## Stored data
 
-For each detection, Gatekeeper stores the user's ID and name, the server and channel, the message text, all text read from the image, the attachment's URL and filename, the matched terms and the time. Images themselves aren't stored, and neither is anything about messages that aren't flagged.
+Without MongoDB, only detection counts per user and server are kept, in memory.
 
-Records are kept until you delete them, from the `flaggedmessages` table or collection. Notices also show how many detections a user has across every server your bot is in. If you run the bot for other people, tell them about this.
+With MongoDB, each detection stores the user's ID and name, the server and channel, the message text, all text read from the image, the attachment's URL and filename, the matched terms and the time. Images themselves aren't stored, and neither is anything about messages that aren't flagged.
+
+Records are kept until you delete them, from the `flaggedmessages` collection. Notices also show how many detections a user has across every server your bot is in. If you run the bot for other people, tell them about this.
 
 ## Tests
 

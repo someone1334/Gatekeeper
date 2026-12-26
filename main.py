@@ -37,10 +37,10 @@ bannedTermsPath = os.path.join(
 )
 termMatcher = TermMatcher.fromFile(bannedTermsPath)
 
-# Limits that keep huge images from exhausting memory or CPU.
 maxAttachmentBytes = 25 * 1024 * 1024
 maxImagePixels = 50_000_000
 ocrTimeoutSeconds = 30
+maxPreviewLength = 1000
 ocrSlots = asyncio.Semaphore(2)
 
 intents = discord.Intents.default()
@@ -123,6 +123,32 @@ async def setaction(
         )
 
 
+@tree.command(
+    name="testdetection",
+    description="Check whether an image would be flagged, without taking any action.",
+)
+@app_commands.describe(image="The image to test.")
+@app_commands.guild_only()
+@app_commands.default_permissions(administrator=True)
+@app_commands.checks.has_permissions(administrator=True)
+async def testdetection(interaction, image: discord.Attachment):
+    await interaction.response.defer(ephemeral=True)
+    if not isImage(image):
+        await interaction.followup.send("Please attach an image.", ephemeral=True)
+        return
+    extractedText = await readAttachmentText(image)
+    if extractedText is None:
+        await interaction.followup.send(
+            "That image could not be scanned. It may be too large or damaged.",
+            ephemeral=True,
+        )
+        return
+    await interaction.followup.send(
+        buildTestReport(termMatcher.check(extractedText), extractedText),
+        ephemeral=True,
+    )
+
+
 @tree.error
 async def on_app_command_error(interaction, error):
     if isinstance(error, app_commands.MissingPermissions):
@@ -137,6 +163,18 @@ async def on_app_command_error(interaction, error):
             await interaction.response.send_message(text, ephemeral=True)
     except discord.HTTPException:
         logger.exception("Failed to report a command error to the user")
+
+
+def buildTestReport(result, extractedText):
+    verdict = "would be flagged" if result.flagged else "would not be flagged"
+    preview = extractedText.strip().replace("`", "'")[:maxPreviewLength]
+    return (
+        f"This image **{verdict}**.\n"
+        f"**Strong terms:** {', '.join(result.strong) or 'none'}\n"
+        f"**Weak terms:** {', '.join(result.weak) or 'none'} "
+        f"({len(result.weak)} of {termMatcher.weakThreshold} needed)\n"
+        f"**Text found:**\n```\n{preview or 'none'}\n```"
+    )
 
 
 def buildDeletedNotice(message, termsFound, serverDetections, globalDetections):
@@ -178,8 +216,11 @@ def buildWarningDM(message):
     return view
 
 
+def isImage(attachment):
+    return (attachment.content_type or "").startswith("image/")
+
+
 def extractText(imageBytes):
-    """Read the text in an image. Blocking, so run it in a worker thread."""
     with Image.open(io.BytesIO(imageBytes)) as openedImage:
         width, height = openedImage.size
         if width * height > maxImagePixels:
@@ -187,23 +228,21 @@ def extractText(imageBytes):
         return pytesseract.image_to_string(openedImage, timeout=ocrTimeoutSeconds)
 
 
-async def scanAttachment(attachment):
-    """Return (termsFound, extractedText). termsFound is empty if it is fine."""
+async def readAttachmentText(attachment):
     if attachment.size > maxAttachmentBytes:
         logger.warning(
             "Skipping %s: %d bytes is too large to scan",
             attachment.filename,
             attachment.size,
         )
-        return [], ""
+        return None
     try:
         async with ocrSlots:
             imageBytes = await attachment.read()
-            extractedText = await asyncio.to_thread(extractText, imageBytes)
+            return await asyncio.to_thread(extractText, imageBytes)
     except Exception:
         logger.exception("Failed to scan image attachment %s", attachment.filename)
-        return [], ""
-    return termMatcher.findTerms(extractedText), extractedText
+        return None
 
 
 @tasks.loop(minutes=1)
@@ -230,19 +269,20 @@ async def on_ready():
 
 @client.event
 async def on_message(message):
-    # Bots and webhooks can't be warned, and DMs can't be moderated.
     if message.author.bot or message.guild is None:
         return
-    # Forwarded messages keep their attachments in a snapshot.
     attachments = list(message.attachments)
     for snapshot in message.message_snapshots:
         attachments.extend(snapshot.attachments)
     for attachment in attachments:
-        if not (attachment.content_type or "").startswith("image/"):
+        if not isImage(attachment):
             continue
-        termsFound, extractedText = await scanAttachment(attachment)
-        if termsFound:
-            await handleDetection(message, attachment, termsFound, extractedText)
+        extractedText = await readAttachmentText(attachment)
+        if extractedText is None:
+            continue
+        result = termMatcher.check(extractedText)
+        if result.flagged:
+            await handleDetection(message, attachment, result.terms, extractedText)
             break
 
 
@@ -255,9 +295,7 @@ async def handleDetection(message, attachment, termsFound, extractedText):
         message.channel,
     )
     deleted = await deleteMessage(message)
-    # Save before counting, so that messages sent in a burst all get counted.
     await saveFlaggedMessage(message, attachment, termsFound, deleted, extractedText)
-    # At least 1: this detection happened even if the database is unreachable.
     serverDetections = max(
         1, await countUserDetections(message.author.id, message.guild.id)
     )

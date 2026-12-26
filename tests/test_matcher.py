@@ -11,7 +11,7 @@ matcher = TermMatcher.fromFile(
 class MatcherTests(unittest.TestCase):
     def testStrongTermsMatchAlone(self):
         for text in ("MrBeast", "MR BEAST", "mrbeast6000.com", "m r b e a s t"):
-            self.assertEqual(matcher.findTerms(text), ["mr beast"], text)
+            self.assertEqual(matcher.check(text).terms, ["mr beast"], text)
 
     def testStrongPhrasesMatchAlone(self):
         for text, term in (
@@ -19,10 +19,10 @@ class MatcherTests(unittest.TestCase):
             ("10% rakeback", "rakeback"),
             ("Withdrawal successful!", "withdrawal success"),
         ):
-            self.assertIn(term, matcher.findTerms(text))
+            self.assertIn(term, matcher.check(text).terms)
 
     def testScamPageMatches(self):
-        found = matcher.findTerms("Claim your BONUS, then withdraw to your wallet")
+        found = matcher.check("Claim your BONUS, then withdraw to your wallet").terms
         self.assertCountEqual(found, ["claim", "bonus", "withdraw", "wallet"])
 
     def testOrdinaryTextIsIgnored(self):
@@ -36,14 +36,16 @@ class MatcherTests(unittest.TestCase):
             "to be at the bank",
             "",
         ):
-            self.assertEqual(matcher.findTerms(text), [], text)
+            self.assertFalse(matcher.check(text).flagged, text)
 
     def testRepeatsOfOneWeakTermDoNotAddUp(self):
-        self.assertEqual(matcher.findTerms("bank bank bank bank"), [])
+        result = matcher.check("bank bank bank bank")
+        self.assertEqual(result.weak, ["bank"])
+        self.assertFalse(result.flagged)
 
     def testTermsAreCleanedUp(self):
         self.assertEqual(
-            TermMatcher([" Free  NITRO "], [], 1).findTerms("free nitro"),
+            TermMatcher([" Free  NITRO "], [], 1).check("free nitro").terms,
             ["free nitro"],
         )
 
