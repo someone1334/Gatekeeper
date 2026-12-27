@@ -38,6 +38,27 @@ class MatcherTests(unittest.TestCase):
         ):
             self.assertFalse(matcher.check(text).flagged, text)
 
+    def testNewsAboutScamsIsIgnored(self):
+        for text in (
+            "Bitcoin and ethereum fall, USDT holds its peg, wallet makers unaffected",
+            "Banks warn of fake crypto giveaway posts that promise a reward "
+            "for a small deposit to a wallet",
+        ):
+            result = matcher.check(text)
+            self.assertGreaterEqual(len(result.weak), matcher.weakThreshold)
+            self.assertFalse(result.flagged, text)
+
+    def testWeakTermsWithAnActionPhraseMatch(self):
+        for text in (
+            "Crypto airdrop: connect your wallet, get USDT",
+            "Casino bonus: enter promo code, withdraw to your wallet",
+        ):
+            self.assertTrue(matcher.check(text).flagged, text)
+
+    def testActionPhrasesAreOptional(self):
+        self.assertTrue(TermMatcher([], ["bank"], 1).check("bank").flagged)
+        self.assertFalse(TermMatcher([], ["bank"], 1, ["pay"]).check("bank").flagged)
+
     def testRepeatsOfOneWeakTermDoNotAddUp(self):
         result = matcher.check("bank bank bank bank")
         self.assertEqual(result.weak, ["bank"])
@@ -50,6 +71,12 @@ class MatcherTests(unittest.TestCase):
         )
 
     def testBadConfigIsRejected(self):
-        for arguments in (([""], [], 1), ("abc", [], 1), ([], [], 0), ([], [], "3")):
+        for arguments in (
+            ([""], [], 1),
+            ("abc", [], 1),
+            ([], [], 0),
+            ([], [], "3"),
+            ([], [], 1, "abc"),
+        ):
             with self.assertRaises(ValueError):
                 TermMatcher(*arguments)

@@ -173,6 +173,7 @@ def buildTestReport(result, extractedText):
         f"**Strong terms:** {', '.join(result.strong) or 'none'}\n"
         f"**Weak terms:** {', '.join(result.weak) or 'none'} "
         f"({len(result.weak)} of {termMatcher.weakThreshold} needed)\n"
+        f"**Action phrases:** {', '.join(result.action) or 'none'}\n"
         f"**Text found:**\n```\n{preview or 'none'}\n```"
     )
 

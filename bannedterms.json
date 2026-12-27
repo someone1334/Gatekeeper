@@ -37,5 +37,32 @@
     "seed phrase",
     "elon musk"
   ],
+  "action": [
+    "your",
+    "you won",
+    "you have won",
+    "you received",
+    "register",
+    "sign up",
+    "join now",
+    "connect wallet",
+    "connect a wallet",
+    "link wallet",
+    "promo code",
+    "bonus code",
+    "use code",
+    "enter code",
+    "enter the code",
+    "claim now",
+    "to claim",
+    "withdraw now",
+    "withdraw instantly",
+    "deposit now",
+    "play now",
+    "send btc",
+    "send bitcoin",
+    "send crypto",
+    "send usdt"
+  ],
   "weakThreshold": 4
 }

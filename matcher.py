@@ -16,6 +16,7 @@ def buildPattern(term, wordStartOnly):
 class MatchResult:
     strong: list[str]
     weak: list[str]
+    action: list[str]
     flagged: bool
 
     @property
@@ -24,11 +25,14 @@ class MatchResult:
 
 
 class TermMatcher:
-    def __init__(self, strong, weak, weakThreshold):
+    def __init__(self, strong, weak, weakThreshold, action=None):
         if type(weakThreshold) is not int or weakThreshold < 1:
             raise ValueError("weakThreshold must be a whole number of 1 or more")
         self.strong = self._compile("strong", strong, wordStartOnly=False)
         self.weak = self._compile("weak", weak, wordStartOnly=True)
+        self.action = self._compile(
+            "action", [] if action is None else action, wordStartOnly=True
+        )
         self.weakThreshold = weakThreshold
 
     @staticmethod
@@ -52,14 +56,17 @@ class TermMatcher:
             terms.get("strong", []),
             terms.get("weak", []),
             terms.get("weakThreshold", 3),
+            terms.get("action", []),
         )
 
     def __len__(self):
-        return len(self.strong) + len(self.weak)
+        return len(self.strong) + len(self.weak) + len(self.action)
 
     def check(self, text):
         text = text.lower()
         strong = [term for term, pattern in self.strong.items() if pattern.search(text)]
         weak = [term for term, pattern in self.weak.items() if pattern.search(text)]
-        flagged = bool(strong) or len(weak) >= self.weakThreshold
-        return MatchResult(strong, weak, flagged)
+        action = [term for term, pattern in self.action.items() if pattern.search(text)]
+        enoughWeak = len(weak) >= self.weakThreshold
+        flagged = bool(strong) or (enoughWeak and (bool(action) or not self.action))
+        return MatchResult(strong, weak, action, flagged)

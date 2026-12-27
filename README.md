@@ -73,6 +73,7 @@ Edit `bannedterms.json` and restart the bot (rebuild the image if you use Docker
 - `strong`: one match is enough, even inside a longer word. Use it for names that rarely come up in your server.
 - `weak`: ordinary words that scams use. They match at the start of a word, so `beat` matches "beats" but not "upbeat".
 - `weakThreshold`: how many different weak terms must appear in the same image.
+- `action`: wording that speaks to the reader, like "your", "sign up" or "promo code". Weak terms only count if at least one of these is also in the image, so most news about crypto or scams isn't removed. Leave the list empty to turn this off.
 
 Matching ignores case, and spaces are optional: `mr beast` also matches "MrBeast".
 
