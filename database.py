@@ -1,141 +1,176 @@
 import logging
 import os
 import uuid
+from collections import Counter
 from datetime import datetime, timezone
 
-from dotenv import load_dotenv
 from pymongo import AsyncMongoClient
 from pymongo.errors import PyMongoError
 
-load_dotenv()
-
 logger = logging.getLogger("gatekeeper.database")
 
-mongoUri = os.environ["MONGODB_URI"]
-mongoDbName = os.environ["MONGODB_DB"]
 
-mongoClient = AsyncMongoClient(mongoUri)
-flaggedCollection = mongoClient[mongoDbName]["flaggedmessages"]
-guildConfigCollection = mongoClient[mongoDbName]["guildconfig"]
+class MongoStore:
+    def __init__(self, uri, databaseName):
+        self.client = AsyncMongoClient(uri)
+        self.flagged = self.client[databaseName]["flaggedmessages"]
+        self.guildConfig = self.client[databaseName]["guildconfig"]
+
+    async def setup(self):
+        try:
+            await self.flagged.create_index([("authorID", 1), ("guildID", 1)])
+            await self.guildConfig.create_index("guildID")
+        except PyMongoError:
+            logger.exception("Failed to create MongoDB indexes")
+
+    async def close(self):
+        await self.client.close()
+
+    async def insertFlagged(self, document):
+        await self.flagged.insert_one(document)
+
+    async def countAll(self):
+        return await self.flagged.estimated_document_count()
+
+    async def countByAuthor(self, authorID, guildID=None):
+        query = {"authorID": authorID}
+        if guildID is not None:
+            query["guildID"] = guildID
+        return await self.flagged.count_documents(query)
+
+    async def updateConfig(self, guildID, values):
+        await self.guildConfig.update_one(
+            {"guildID": guildID}, {"$set": values}, upsert=True
+        )
+
+    async def getConfig(self, guildID):
+        return await self.guildConfig.find_one({"guildID": guildID}) or {}
 
 
-async def saveFlaggedMessage(
-    message,
-    attachment,
-    matchedTerm,
-    deleted,
-    extractedText,
-    normalizedText,
-    collapsedText,
-):
-    loggeduuid = str(uuid.uuid4())
+class MemoryStore:
+    def __init__(self):
+        self.detections = Counter()
+        self.guildConfig = {}
+
+    async def setup(self):
+        pass
+
+    async def close(self):
+        pass
+
+    async def insertFlagged(self, document):
+        self.detections[document["authorID"], document["guildID"]] += 1
+
+    async def countAll(self):
+        return self.detections.total()
+
+    async def countByAuthor(self, authorID, guildID=None):
+        if guildID is not None:
+            return self.detections[authorID, guildID]
+        return sum(
+            count
+            for (detectedAuthorID, _), count in self.detections.items()
+            if detectedAuthorID == authorID
+        )
+
+    async def updateConfig(self, guildID, values):
+        self.guildConfig.setdefault(guildID, {}).update(values)
+
+    async def getConfig(self, guildID):
+        return dict(self.guildConfig.get(guildID, {}))
+
+
+store = None
+
+
+async def initDatabase():
+    global store
+    mongoUri = os.environ.get("MONGODB_URI")
+    if mongoUri:
+        store = MongoStore(mongoUri, os.environ.get("MONGODB_DB") or "gatekeeper")
+        logger.info("Storing data in MongoDB")
+    else:
+        store = MemoryStore()
+        logger.warning(
+            "MONGODB_URI is not set, so settings and counts reset on restart"
+        )
+    await store.setup()
+
+
+async def closeDatabase():
+    global store
+    if store is not None:
+        await store.close()
+        store = None
+
+
+async def saveFlaggedMessage(message, attachment, termsFound, deleted, extractedText):
+    normalizedText = extractedText.lower()
     document = {
-        "uuid": loggeduuid,
+        "uuid": str(uuid.uuid4()),
         "messageID": str(message.id),
         "authorID": str(message.author.id),
         "authorName": str(message.author),
-        "guildID": str(message.guild.id) if message.guild else None,
-        "guildName": message.guild.name if message.guild else None,
+        "guildID": str(message.guild.id),
+        "guildName": message.guild.name,
         "channelID": str(message.channel.id),
         "channelName": str(message.channel),
         "content": message.content,
         "extractedText": extractedText,
         "normalizedText": normalizedText,
-        "collapsedText": collapsedText,
-        "termsFound": matchedTerm["termsFound"],
+        "collapsedText": normalizedText.replace(" ", ""),
+        "termsFound": termsFound,
         "attachmentURL": attachment.url,
         "attachmentFilename": attachment.filename,
         "deleted": deleted,
         "timestamp": datetime.now(timezone.utc),
     }
     try:
-        await flaggedCollection.insert_one(document)
-        logger.debug("Inserted flagged message %s into MongoDB", loggeduuid)
-        return loggeduuid
+        await store.insertFlagged(document)
     except PyMongoError:
-        logger.exception("Failed to log flagged message to MongoDB")
-        return None
-
-
-async def countUserDetections(authorID):
-    try:
-        return await flaggedCollection.count_documents({"authorID": str(authorID)})
-    except PyMongoError:
-        logger.exception("Failed to count prior detections for author %s", authorID)
-        return 0
+        logger.exception("Failed to save flagged message")
 
 
 async def countTotalDetections():
     try:
-        return await flaggedCollection.count_documents({})
+        return await store.countAll()
     except PyMongoError:
         logger.exception("Failed to count total detections")
-        return 0
+        return None
 
 
-async def countUserDetectionsInGuild(authorID, guildID):
+async def countUserDetections(authorID, guildID=None):
     try:
-        return await flaggedCollection.count_documents(
-            {"authorID": str(authorID), "guildID": guildID}
+        return await store.countByAuthor(
+            str(authorID), None if guildID is None else str(guildID)
         )
     except PyMongoError:
-        logger.exception(
-            "Failed to count prior detections for author %s in guild %s",
-            authorID,
-            guildID,
-        )
+        logger.exception("Failed to count detections for author %s", authorID)
         return 0
+
+
+async def updateGuildConfig(guildID, values):
+    try:
+        await store.updateConfig(str(guildID), values)
+        return True
+    except PyMongoError:
+        logger.exception("Failed to save settings for guild %s", guildID)
+        return False
 
 
 async def setDetectionChannel(guildID, channelID):
-    try:
-        await guildConfigCollection.update_one(
-            {"guildID": str(guildID)},
-            {"$set": {"guildID": str(guildID), "detectionChannelID": str(channelID)}},
-            upsert=True,
-        )
-        return True
-    except PyMongoError:
-        logger.exception("Failed to set detection channel for guild %s", guildID)
-        return False
-
-
-async def getDetectionChannel(guildID):
-    try:
-        document = await guildConfigCollection.find_one({"guildID": str(guildID)})
-    except PyMongoError:
-        logger.exception("Failed to read detection channel for guild %s", guildID)
-        return None
-    if document:
-        return document.get("detectionChannelID")
-    return None
+    return await updateGuildConfig(guildID, {"detectionChannelID": str(channelID)})
 
 
 async def setGuildAction(guildID, action, threshold):
-    try:
-        await guildConfigCollection.update_one(
-            {"guildID": str(guildID)},
-            {
-                "$set": {
-                    "guildID": str(guildID),
-                    "action": action,
-                    "actionThreshold": threshold,
-                }
-            },
-            upsert=True,
-        )
-        return True
-    except PyMongoError:
-        logger.exception("Failed to set action for guild %s", guildID)
-        return False
+    return await updateGuildConfig(
+        guildID, {"action": action, "actionThreshold": threshold}
+    )
 
 
-async def getGuildAction(guildID):
+async def getGuildConfig(guildID):
     try:
-        document = await guildConfigCollection.find_one({"guildID": str(guildID)})
+        return await store.getConfig(str(guildID))
     except PyMongoError:
-        logger.exception("Failed to read action for guild %s", guildID)
-        return None, None
-    if document:
-        return document.get("action"), document.get("actionThreshold")
-    return None, None
+        logger.exception("Failed to read settings for guild %s", guildID)
+        return {}

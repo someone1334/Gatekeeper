@@ -1,16 +1,41 @@
-[
-  "mr beast",
-  "mrbeast",
-  "withdraw",
-  "crypto",
-  "beat",
-  "wallet",
-  "address",
-  "bank",
-  "bonus",
-  "promo",
-  "deposit",
-  "cenat",
-  "casino",
-  "podamax"
-]
+{
+  "strong": [
+    "mr beast",
+    "cenat",
+    "podamax",
+    "free nitro",
+    "rakeback",
+    "withdrawal success"
+  ],
+  "weak": [
+    "withdraw",
+    "crypto",
+    "beat",
+    "wallet",
+    "address",
+    "bank",
+    "bonus",
+    "promo",
+    "deposit",
+    "casino",
+    "giveaway",
+    "claim",
+    "reward",
+    "pay out",
+    "cash out",
+    "balance",
+    "jackpot",
+    "gambl",
+    "betting",
+    "free spins",
+    "slots",
+    "usdt",
+    "bitcoin",
+    "btc",
+    "ethereum",
+    "airdrop",
+    "seed phrase",
+    "elon musk"
+  ],
+  "weakThreshold": 4
+}

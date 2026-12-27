@@ -1,7 +1,8 @@
+import asyncio
 import io
-import json
 import logging
 import os
+import sys
 
 import discord
 import pytesseract
@@ -11,15 +12,16 @@ from dotenv import load_dotenv
 from PIL import Image
 
 from database import (
+    closeDatabase,
     countTotalDetections,
     countUserDetections,
-    countUserDetectionsInGuild,
-    getDetectionChannel,
-    getGuildAction,
+    getGuildConfig,
+    initDatabase,
     saveFlaggedMessage,
     setDetectionChannel,
     setGuildAction,
 )
+from matcher import TermMatcher
 
 load_dotenv()
 
@@ -28,20 +30,41 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S",
 )
-logger = logging.getLogger("scamdetect")
-
-botToken = os.environ["DISCORD_BOT_TOKEN"]
+logger = logging.getLogger("gatekeeper")
 
 bannedTermsPath = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "bannedterms.json"
 )
-with open(bannedTermsPath, encoding="utf-8") as bannedTermsFile:
-    bannedTerms = json.load(bannedTermsFile)
+termMatcher = TermMatcher.fromFile(bannedTermsPath)
+
+maxAttachmentBytes = 25 * 1024 * 1024
+maxImagePixels = 50_000_000
+ocrTimeoutSeconds = 30
+maxPreviewLength = 1000
+ocrSlots = asyncio.Semaphore(2)
 
 intents = discord.Intents.default()
 intents.message_content = True
 
-client = discord.Client(intents=intents)
+
+class Gatekeeper(discord.Client):
+    async def setup_hook(self):
+        await initDatabase()
+        logger.info("Loaded %d banned term(s)", len(termMatcher))
+        try:
+            synced = await tree.sync()
+            logger.info("Synced %d application command(s)", len(synced))
+        except discord.HTTPException:
+            logger.exception("Failed to sync application commands")
+        updateDetectionStatus.start()
+
+    async def close(self):
+        updateDetectionStatus.cancel()
+        await super().close()
+        await closeDatabase()
+
+
+client = Gatekeeper(intents=intents)
 tree = app_commands.CommandTree(client)
 
 
@@ -54,13 +77,14 @@ tree = app_commands.CommandTree(client)
 @app_commands.default_permissions(administrator=True)
 @app_commands.checks.has_permissions(administrator=True)
 async def setdetectionchannel(interaction, channel: discord.TextChannel):
+    await interaction.response.defer(ephemeral=True)
     saved = await setDetectionChannel(interaction.guild_id, channel.id)
     if saved:
-        await interaction.response.send_message(
+        await interaction.followup.send(
             f"Detection notices will now be sent to {channel.mention}.", ephemeral=True
         )
     else:
-        await interaction.response.send_message(
+        await interaction.followup.send(
             "Failed to save the detection channel. Please try again.", ephemeral=True
         )
 
@@ -86,29 +110,74 @@ async def setdetectionchannel(interaction, channel: discord.TextChannel):
 async def setaction(
     interaction, action: app_commands.Choice[str], threshold: app_commands.Range[int, 1]
 ):
+    await interaction.response.defer(ephemeral=True)
     saved = await setGuildAction(interaction.guild_id, action.value, threshold)
     if saved:
-        await interaction.response.send_message(
+        await interaction.followup.send(
             f"Action set to **{action.name}** after **{threshold}** detection(s) in this server.",
             ephemeral=True,
         )
     else:
-        await interaction.response.send_message(
+        await interaction.followup.send(
             "Failed to save the action. Please try again.", ephemeral=True
         )
+
+
+@tree.command(
+    name="testdetection",
+    description="Check whether an image would be flagged, without taking any action.",
+)
+@app_commands.describe(image="The image to test.")
+@app_commands.guild_only()
+@app_commands.default_permissions(administrator=True)
+@app_commands.checks.has_permissions(administrator=True)
+async def testdetection(interaction, image: discord.Attachment):
+    await interaction.response.defer(ephemeral=True)
+    if not isImage(image):
+        await interaction.followup.send("Please attach an image.", ephemeral=True)
+        return
+    extractedText = await readAttachmentText(image)
+    if extractedText is None:
+        await interaction.followup.send(
+            "That image could not be scanned. It may be too large or damaged.",
+            ephemeral=True,
+        )
+        return
+    await interaction.followup.send(
+        buildTestReport(termMatcher.check(extractedText), extractedText),
+        ephemeral=True,
+    )
 
 
 @tree.error
 async def on_app_command_error(interaction, error):
     if isinstance(error, app_commands.MissingPermissions):
-        await interaction.response.send_message(
-            "You need the Administrator permission to use this command.", ephemeral=True
-        )
-        return
-    logger.exception("Unhandled application command error", exc_info=error)
+        text = "You need the Administrator permission to use this command."
+    else:
+        logger.error("Unhandled application command error", exc_info=error)
+        text = "Something went wrong. Please try again."
+    try:
+        if interaction.response.is_done():
+            await interaction.followup.send(text, ephemeral=True)
+        else:
+            await interaction.response.send_message(text, ephemeral=True)
+    except discord.HTTPException:
+        logger.exception("Failed to report a command error to the user")
 
 
-def buildDeletedNotice(message, matchedTerm, serverDetections, globalDetections):
+def buildTestReport(result, extractedText):
+    verdict = "would be flagged" if result.flagged else "would not be flagged"
+    preview = extractedText.strip().replace("`", "'")[:maxPreviewLength]
+    return (
+        f"This image **{verdict}**.\n"
+        f"**Strong terms:** {', '.join(result.strong) or 'none'}\n"
+        f"**Weak terms:** {', '.join(result.weak) or 'none'} "
+        f"({len(result.weak)} of {termMatcher.weakThreshold} needed)\n"
+        f"**Text found:**\n```\n{preview or 'none'}\n```"
+    )
+
+
+def buildDeletedNotice(message, termsFound, serverDetections, globalDetections):
     view = discord.ui.LayoutView(timeout=None)
     container = discord.ui.Container(accent_colour=discord.Colour.red())
     container.add_item(discord.ui.TextDisplay("## Detection Alert"))
@@ -116,13 +185,13 @@ def buildDeletedNotice(message, matchedTerm, serverDetections, globalDetections)
     container.add_item(
         discord.ui.TextDisplay(
             f"A message from {message.author.mention} was removed for "
-            f"containing a banned term in an image attachment."
+            f"containing scam terms in an image attachment."
         )
     )
     container.add_item(discord.ui.Separator())
     container.add_item(
         discord.ui.TextDisplay(
-            f"**Flagged keywords:** {', '.join(matchedTerm)}\n"
+            f"**Flagged keywords:** {', '.join(termsFound)}\n"
             f"**Channel:** {message.channel.mention}\n"
             f"**Detections in this server:** {serverDetections}\n"
             f"**Detections globally:** {globalDetections}"
@@ -137,10 +206,9 @@ def buildWarningDM(message):
     container = discord.ui.Container(accent_colour=discord.Colour.orange())
     container.add_item(discord.ui.TextDisplay("## Warning"))
     container.add_item(discord.ui.Separator())
-    guildName = message.guild.name if message.guild else "the server"
     container.add_item(
         discord.ui.TextDisplay(
-            f"Your message in **{guildName}** was removed because it was flagged as a scam. "
+            f"Your message in **{message.guild.name}** was removed because it was flagged as a scam. "
             f"Please do not post scam content here. Continued violations may result in a ban."
         )
     )
@@ -148,41 +216,45 @@ def buildWarningDM(message):
     return view
 
 
-def matchBannedTerm(imageBytes):
-    try:
-        openedImage = Image.open(io.BytesIO(imageBytes))
-        extractedText = pytesseract.image_to_string(openedImage)
-    except Exception:
-        logger.exception("Failed to run OCR on image attachment")
+def isImage(attachment):
+    return (attachment.content_type or "").startswith("image/")
+
+
+def extractText(imageBytes):
+    with Image.open(io.BytesIO(imageBytes)) as openedImage:
+        width, height = openedImage.size
+        if width * height > maxImagePixels:
+            raise ValueError(f"image is too large to scan ({width}x{height})")
+        return pytesseract.image_to_string(openedImage, timeout=ocrTimeoutSeconds)
+
+
+async def readAttachmentText(attachment):
+    if attachment.size > maxAttachmentBytes:
+        logger.warning(
+            "Skipping %s: %d bytes is too large to scan",
+            attachment.filename,
+            attachment.size,
+        )
         return None
-    normalizedText = extractedText.lower()
-    collapsedText = normalizedText.replace(" ", "")
-    termsFound = []
-    for term in bannedTerms:
-        if term in normalizedText or term.replace(" ", "") in collapsedText:
-            termsFound.append(term)
-    if len(termsFound) > 0:
-        return {
-            "found": True,
-            "termsFound": termsFound,
-            "extractedText": extractedText,
-            "normalizedText": normalizedText,
-            "collapsedText": collapsedText,
-        }
-    return None
+    try:
+        async with ocrSlots:
+            imageBytes = await attachment.read()
+            return await asyncio.to_thread(extractText, imageBytes)
+    except Exception:
+        logger.exception("Failed to scan image attachment %s", attachment.filename)
+        return None
 
 
 @tasks.loop(minutes=1)
 async def updateDetectionStatus():
     totalDetections = await countTotalDetections()
+    if totalDetections is None:
+        return
     activity = discord.Activity(
         type=discord.ActivityType.watching,
         name=f"{totalDetections} detections",
     )
-    try:
-        await client.change_presence(activity=activity)
-    except discord.HTTPException:
-        logger.exception("Failed to update bot presence")
+    await client.change_presence(activity=activity)
 
 
 @updateDetectionStatus.before_loop
@@ -193,162 +265,135 @@ async def beforeUpdateDetectionStatus():
 @client.event
 async def on_ready():
     logger.info("Logged in as %s (id: %s)", client.user, client.user.id)
-    logger.info("Loaded %d banned term(s)", len(bannedTerms))
-    try:
-        synced = await tree.sync()
-        logger.info("Synced %d application command(s)", len(synced))
-    except discord.HTTPException:
-        logger.exception("Failed to sync application commands")
-    if not updateDetectionStatus.is_running():
-        updateDetectionStatus.start()
 
 
 @client.event
 async def on_message(message):
-    if message.author == client.user:
+    if message.author.bot or message.guild is None:
         return
-    if not message.attachments:
-        return
-    for attachment in message.attachments:
-        contentType = attachment.content_type or ""
-        if not contentType.startswith("image"):
-            logger.debug(
-                "Skipping non-image attachment %s (type: %s)",
-                attachment.filename,
-                contentType or "unknown",
-            )
+    attachments = list(message.attachments)
+    for snapshot in message.message_snapshots:
+        attachments.extend(snapshot.attachments)
+    for attachment in attachments:
+        if not isImage(attachment):
             continue
-        logger.debug(
-            "Scanning attachment %s from %s in #%s",
-            attachment.filename,
-            message.author,
-            message.channel,
-        )
-        imageBytes = await attachment.read()
-        matchedTerm = matchBannedTerm(imageBytes)
-        if matchedTerm is None:
+        extractedText = await readAttachmentText(attachment)
+        if extractedText is None:
             continue
-        logger.warning(
-            "Banned term(s) %s detected in attachment %s from %s in #%s",
-            matchedTerm["termsFound"],
-            attachment.filename,
-            message.author,
-            message.channel,
+        result = termMatcher.check(extractedText)
+        if result.flagged:
+            await handleDetection(message, attachment, result.terms, extractedText)
+            break
+
+
+async def handleDetection(message, attachment, termsFound, extractedText):
+    logger.warning(
+        "Banned term(s) %s detected in attachment %s from %s in #%s",
+        termsFound,
+        attachment.filename,
+        message.author,
+        message.channel,
+    )
+    deleted = await deleteMessage(message)
+    await saveFlaggedMessage(message, attachment, termsFound, deleted, extractedText)
+    serverDetections = max(
+        1, await countUserDetections(message.author.id, message.guild.id)
+    )
+    globalDetections = max(
+        serverDetections, await countUserDetections(message.author.id)
+    )
+    config = await getGuildConfig(message.guild.id)
+    if deleted:
+        await sendNotice(
+            message, config, termsFound, serverDetections, globalDetections
         )
-        priorDetections = await countUserDetections(message.author.id)
-        guildPriorDetections = (
-            await countUserDetectionsInGuild(message.author.id, message.guild.id)
-            if message.guild
-            else 0
+        await sendWarning(message)
+    await applyAction(message, config, serverDetections)
+
+
+async def deleteMessage(message):
+    try:
+        await message.delete()
+    except discord.NotFound:
+        logger.warning("Message %s already gone before deletion", message.id)
+        return False
+    except discord.HTTPException:
+        logger.exception(
+            "Failed to delete message %s in #%s", message.id, message.channel
         )
-        serverDetections = guildPriorDetections + 1
-        globalDetections = priorDetections + 1
-        deleted = True
-        try:
-            await message.delete()
-            logger.info(
-                "Deleted message %s from %s in #%s",
-                message.id,
-                message.author,
-                message.channel,
-            )
-        except discord.Forbidden:
-            logger.error(
-                "Missing permissions to delete message %s in #%s",
-                message.id,
-                message.channel,
-            )
-            deleted = False
-        except discord.NotFound:
-            logger.warning("Message %s already gone before deletion", message.id)
-            deleted = False
-        if deleted:
-            targetChannel = message.channel
-            if message.guild:
-                configuredChannelID = await getDetectionChannel(message.guild.id)
-                if configuredChannelID:
-                    resolvedChannel = message.guild.get_channel(
-                        int(configuredChannelID)
-                    )
-                    if resolvedChannel is not None:
-                        targetChannel = resolvedChannel
-                    else:
-                        logger.warning(
-                            "Configured detection channel %s not found in guild %s, falling back to #%s",
-                            configuredChannelID,
-                            message.guild.id,
-                            message.channel,
-                        )
-            try:
-                await targetChannel.send(
-                    view=buildDeletedNotice(
-                        message,
-                        matchedTerm["termsFound"],
-                        serverDetections,
-                        globalDetections,
-                    )
-                )
-            except discord.HTTPException:
-                logger.exception("Failed to send deletion notice in #%s", targetChannel)
-        try:
-            await message.author.send(view=buildWarningDM(message))
-            logger.info("Sent scam warning DM to %s", message.author)
-        except discord.Forbidden:
+        return False
+    logger.info(
+        "Deleted message %s from %s in #%s",
+        message.id,
+        message.author,
+        message.channel,
+    )
+    return True
+
+
+async def sendNotice(message, config, termsFound, serverDetections, globalDetections):
+    targetChannel = message.channel
+    configuredChannelID = config.get("detectionChannelID")
+    if configuredChannelID:
+        resolvedChannel = message.guild.get_channel(int(configuredChannelID))
+        if resolvedChannel is not None:
+            targetChannel = resolvedChannel
+        else:
             logger.warning(
-                "Could not DM %s (DMs disabled or bot blocked)", message.author
+                "Configured detection channel %s not found in guild %s, falling back to #%s",
+                configuredChannelID,
+                message.guild.id,
+                message.channel,
             )
-        except discord.HTTPException:
-            logger.exception("Failed to send warning DM to %s", message.author)
-        if message.guild:
-            action, threshold = await getGuildAction(message.guild.id)
-            if (
-                action in ("kick", "ban")
-                and threshold
-                and serverDetections >= threshold
-            ):
-                reason = (
-                    f"Scam detection threshold reached ({serverDetections} detections)"
-                )
-                try:
-                    if action == "kick":
-                        await message.guild.kick(message.author, reason=reason)
-                        logger.info(
-                            "Kicked %s from %s (%d detections)",
-                            message.author,
-                            message.guild,
-                            serverDetections,
-                        )
-                    else:
-                        await message.guild.ban(message.author, reason=reason)
-                        logger.info(
-                            "Banned %s from %s (%d detections)",
-                            message.author,
-                            message.guild,
-                            serverDetections,
-                        )
-                except discord.Forbidden:
-                    logger.error(
-                        "Missing permissions to %s %s in %s",
-                        action,
-                        message.author,
-                        message.guild,
-                    )
-                except discord.HTTPException:
-                    logger.exception(
-                        "Failed to %s %s in %s", action, message.author, message.guild
-                    )
-        loggeduuid = await saveFlaggedMessage(
-            message,
-            attachment,
-            matchedTerm,
-            deleted,
-            matchedTerm["extractedText"],
-            matchedTerm["normalizedText"],
-            matchedTerm["collapsedText"],
+    try:
+        await targetChannel.send(
+            view=buildDeletedNotice(
+                message, termsFound, serverDetections, globalDetections
+            )
         )
-        if loggeduuid:
-            logger.info("Logged flagged message %s to MongoDB", loggeduuid)
-        break
+    except discord.HTTPException:
+        logger.exception("Failed to send deletion notice in #%s", targetChannel)
 
 
-client.run(botToken, log_handler=None)
+async def sendWarning(message):
+    try:
+        await message.author.send(view=buildWarningDM(message))
+        logger.info("Sent scam warning DM to %s", message.author)
+    except discord.Forbidden:
+        logger.warning("Could not DM %s (DMs disabled or bot blocked)", message.author)
+    except discord.HTTPException:
+        logger.exception("Failed to send warning DM to %s", message.author)
+
+
+async def applyAction(message, config, serverDetections):
+    action = config.get("action")
+    threshold = config.get("actionThreshold")
+    if action not in ("kick", "ban") or not threshold or serverDetections < threshold:
+        return
+    reason = f"Scam detection threshold reached ({serverDetections} detections)"
+    try:
+        if action == "kick":
+            await message.guild.kick(message.author, reason=reason)
+        else:
+            await message.guild.ban(message.author, reason=reason)
+    except discord.HTTPException:
+        logger.exception("Failed to %s %s in %s", action, message.author, message.guild)
+        return
+    logger.info(
+        "Applied %s to %s in %s (%d detections)",
+        action,
+        message.author,
+        message.guild,
+        serverDetections,
+    )
+
+
+def main():
+    botToken = os.environ.get("DISCORD_BOT_TOKEN")
+    if not botToken:
+        sys.exit("DISCORD_BOT_TOKEN is not set. See .env.example.")
+    client.run(botToken, log_handler=None)
+
+
+if __name__ == "__main__":
+    main()
