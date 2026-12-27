@@ -87,11 +87,21 @@ Records are kept until you delete them, from the `flaggedmessages` collection. N
 
 ## Tests
 
+The tests need the packages from `requirements.txt`, so run them in the virtual environment from [Run it](#3-run-it):
+
 ```bash
+source .venv/bin/activate
 python -m unittest
 ```
 
-Set `TEST_MONGODB_URI` to also run the MongoDB tests. They use a temporary database and delete it afterwards.
+If you see `ModuleNotFoundError: No module named 'discord'`, the virtual environment isn't active or the packages aren't installed in it.
+
+Some tests are skipped unless you set them up:
+
+- The OCR test needs Tesseract on your `PATH`.
+- The MongoDB tests need `TEST_MONGODB_URI`. They use a temporary database and delete it afterwards.
+
+`test-images/` has sample images to try with `/testdetection`, sorted by whether they should be flagged. The unit tests don't use them.
 
 ## License
 
