@@ -1,6 +1,6 @@
 # Gatekeeper
 
-A Discord bot that removes scam images. It reads the text in posted images with OCR (Tesseract), deletes messages that look like scams, and can kick or ban repeat offenders.
+A Discord bot that removes scam images. It reads the text in posted images with OCR (Tesseract or a built-in Rust reader), deletes messages that look like scams, and can kick or ban repeat offenders.
 
 ## How it works
 
@@ -45,25 +45,34 @@ cp .env.example .env   # set DISCORD_BOT_TOKEN
 | `DISCORD_BOT_TOKEN` | yes | Your bot's token |
 | `MONGODB_URI` | no | Store detections and settings in MongoDB |
 | `MONGODB_DB` | no | MongoDB database name. Default: `gatekeeper` |
+| `OCR_ENGINE` | no | What reads the images: `tesseract` or `rust`. Default: `tesseract` |
 
 Without `MONGODB_URI`, no database is used. Detection counts and server settings are kept in memory, so they reset when the bot restarts and you need to run `/setdetectionchannel` and `/setaction` again.
 
+The `rust` engine is this project's own reader. It's faster and reads most screenshots and photos of screens better, but is worse at decorative fonts and outlined text, only reads English, and can't open AVIF or JPEG 2000 images. See [the comparison](rust/README.md#compared-with-tesseract). Restart the bot after changing the engine. With Docker, create the container again, because it only reads `.env` when it's created.
+
 ### 3. Run it
 
-With Docker:
+With Docker (the image includes both engines):
 
 ```bash
 docker build -t gatekeeper .
 docker run -d --name gatekeeper --env-file .env gatekeeper
 ```
 
-Without Docker, you need Python 3.12+ and [Tesseract](https://tesseract-ocr.github.io/tessdoc/Installation.html) on your `PATH`:
+Without Docker, you need Python 3.12+ and, for the default engine, [Tesseract](https://tesseract-ocr.github.io/tessdoc/Installation.html) on your `PATH`:
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 python main.py
+```
+
+For `OCR_ENGINE=rust` you don't need Tesseract. Install [Rust](https://rustup.rs) and build the reader before starting the bot, and again whenever its code changes:
+
+```bash
+cargo build --release --manifest-path rust/Cargo.toml
 ```
 
 ## Banned terms
@@ -98,7 +107,8 @@ If you see `ModuleNotFoundError: No module named 'discord'`, the virtual environ
 
 Some tests are skipped unless you set them up:
 
-- The OCR test needs Tesseract on your `PATH`.
+- The Tesseract test needs Tesseract on your `PATH`.
+- The Rust reader tests need the reader to be built.
 - The MongoDB tests need `TEST_MONGODB_URI`. They use a temporary database and delete it afterwards.
 
 `test-images/` has sample images to try with `/testdetection`, sorted by whether they should be flagged. The unit tests don't use them.

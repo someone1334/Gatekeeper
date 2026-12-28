@@ -11,3 +11,8 @@ docker-compose.yml
 .venv/
 tests/
 test-images/
+rust/*
+!rust/Cargo.toml
+!rust/Cargo.lock
+!rust/build.rs
+!rust/src/

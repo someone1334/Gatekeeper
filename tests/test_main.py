@@ -12,6 +12,8 @@ from PIL import Image, ImageDraw, ImageFont
 import database
 import main
 
+rustReaderBuilt = os.path.isfile(main.rustReaderPath)
+
 
 def fakeAttachment(contentType="image/png", data=b"", size=1):
     return SimpleNamespace(
@@ -162,15 +164,52 @@ class ExtractTextTests(unittest.TestCase):
         image.save(buffer, "PNG")
         return buffer.getvalue()
 
-    @unittest.skipUnless(shutil.which("tesseract"), "tesseract is not installed")
-    def testReadsText(self):
+    def useEngine(self, engine):
+        patcher = mock.patch.object(main, "ocrEngine", engine)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def checkReadsText(self):
         image = Image.new("RGB", (900, 160), "white")
         font = ImageFont.load_default(size=48)
         ImageDraw.Draw(image).text((20, 40), "MrBeast casino bonus", "black", font)
         text = main.extractText(self.png(image))
         self.assertIn("mr beast", main.termMatcher.check(text).strong)
 
-    def testHugeImagesAreRefused(self):
+    @unittest.skipUnless(shutil.which("tesseract"), "tesseract is not installed")
+    def testTesseractReadsText(self):
+        self.useEngine("tesseract")
+        self.checkReadsText()
+
+    @unittest.skipUnless(rustReaderBuilt, "the Rust reader is not built")
+    def testRustReadsText(self):
+        self.useEngine("rust")
+        with mock.patch.object(main.pytesseract, "image_to_string") as tesseract:
+            self.checkReadsText()
+        tesseract.assert_not_called()
+
+    def testTesseractRefusesHugeImages(self):
+        self.useEngine("tesseract")
         image = Image.new("1", (10_000, 5_001))
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "too large"):
             main.extractText(self.png(image))
+
+    @unittest.skipUnless(rustReaderBuilt, "the Rust reader is not built")
+    def testRustRefusesUnusableImages(self):
+        self.useEngine("rust")
+        image = Image.new("1", (10_000, 5_001))
+        with self.assertRaisesRegex(ValueError, "too large"):
+            main.extractText(self.png(image))
+        with self.assertRaisesRegex(ValueError, "could not read the image"):
+            main.extractText(b"not an image")
+
+    def testBadEngineSettingsStopTheBot(self):
+        self.useEngine("other")
+        with self.assertRaisesRegex(SystemExit, "OCR_ENGINE must be"):
+            main.checkOcrEngine()
+        self.useEngine("rust")
+        with (
+            mock.patch.object(main, "rustReaderPath", "/missing/gatekeeper-read"),
+            self.assertRaisesRegex(SystemExit, "isn't built"),
+        ):
+            main.checkOcrEngine()

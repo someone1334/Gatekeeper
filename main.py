@@ -2,6 +2,7 @@ import asyncio
 import io
 import logging
 import os
+import subprocess
 import sys
 
 import discord
@@ -40,6 +41,14 @@ termMatcher = TermMatcher.fromFile(bannedTermsPath)
 maxAttachmentBytes = 25 * 1024 * 1024
 maxImagePixels = 50_000_000
 ocrTimeoutSeconds = 30
+ocrEngine = os.environ.get("OCR_ENGINE", "").strip().lower() or "tesseract"
+rustReaderPath = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "rust",
+    "target",
+    "release",
+    "gatekeeper-read.exe" if os.name == "nt" else "gatekeeper-read",
+)
 maxPreviewLength = 1000
 ocrSlots = asyncio.Semaphore(2)
 
@@ -222,6 +231,25 @@ def isImage(attachment):
 
 
 def extractText(imageBytes):
+    if ocrEngine == "rust":
+        return extractTextWithRust(imageBytes)
+    return extractTextWithTesseract(imageBytes)
+
+
+def extractTextWithRust(imageBytes):
+    finished = subprocess.run(
+        [rustReaderPath],
+        input=imageBytes,
+        capture_output=True,
+        timeout=ocrTimeoutSeconds,
+    )
+    if finished.returncode != 0:
+        details = finished.stderr.decode("utf-8", "replace").strip()
+        raise ValueError(f"the Rust reader failed: {details or finished.returncode}")
+    return finished.stdout.decode("utf-8")
+
+
+def extractTextWithTesseract(imageBytes):
     with Image.open(io.BytesIO(imageBytes)) as openedImage:
         width, height = openedImage.size
         if width * height > maxImagePixels:
@@ -389,10 +417,22 @@ async def applyAction(message, config, serverDetections):
     )
 
 
+def checkOcrEngine():
+    if ocrEngine not in ("tesseract", "rust"):
+        sys.exit(f"OCR_ENGINE must be tesseract or rust, not {ocrEngine!r}.")
+    if ocrEngine == "rust" and not os.path.isfile(rustReaderPath):
+        sys.exit(
+            "OCR_ENGINE is rust, but the reader isn't built. Run: "
+            "cargo build --release --manifest-path rust/Cargo.toml"
+        )
+    logger.info("Reading images with the %s engine", ocrEngine)
+
+
 def main():
     botToken = os.environ.get("DISCORD_BOT_TOKEN")
     if not botToken:
         sys.exit("DISCORD_BOT_TOKEN is not set. See .env.example.")
+    checkOcrEngine()
     client.run(botToken, log_handler=None)
 
 

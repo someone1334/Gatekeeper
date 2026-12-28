@@ -1,0 +1,30 @@
+[package]
+name = "gatekeeper"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+default-run = "gatekeeper"
+
+[features]
+tesseract = []
+
+[dependencies]
+image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "pnm", "tiff", "webp"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[build-dependencies]
+pkg-config = "0.3.34"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[[example]]
+name = "bench"
+required-features = ["tesseract"]
+
+[[example]]
+name = "accuracy"
+required-features = ["tesseract"]
